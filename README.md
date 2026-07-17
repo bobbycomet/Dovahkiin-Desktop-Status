@@ -2,6 +2,12 @@
 
 <img width="1920" height="1080" alt="Screenshot_20260716_090750" src="https://github.com/user-attachments/assets/60e060ea-5622-4a3f-b4a8-baf286001d3b" />
 
+If you just want to use it without the tech talk, put the files in `home/.config/conky`, the font goes in `home/.fonts`, and in the terminal, use:
+
+```
+conky -c ~/.config/conky/conky.conf &gt; /dev/null 2&gt;&amp;1 &amp; disown
+```
+
 A Skyrim-inspired Conky theme that recreates the look of Skyrim's status interface using authentic game-style artwork. Health, Magicka, Stamina, Carry Weight, and system statistics are presented inside a custom journal-style panel with animated status bars, pulsing visual effects, weather integration, and Skyrim-inspired typography.
 
 Unlike traditional Conky themes that mix Conky's text renderer with Lua graphics, this theme renders everything—backgrounds, text, icons, bars, and effects—through a single Lua/Cairo renderer for pixel-perfect alignment across all systems.
