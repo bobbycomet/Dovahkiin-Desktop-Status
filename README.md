@@ -16,7 +16,7 @@ Everything is designed to blend naturally with Skyrim's interface while remainin
 
 ## Installation
 
-1. Extract **Skyrim-conky-parchment.tar.gz**.
+1. Extract **Skyrim-conky-vanilla.tar.gz**.
 2. Put the files in ~/.config/conky folder.
 3. Run
 
