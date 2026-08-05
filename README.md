@@ -14,6 +14,8 @@ The theme displays useful system information in a lore-friendly design, includin
 
 Everything is designed to blend naturally with Skyrim's interface while remaining lightweight and easy to use.
 
+Fully compatible with [Conky Studio's](https://github.com/bobbycomet/Conky-Studio/tree/main) Manager
+
 ## Installation
 
 1. Extract **Skyrim-conky-vanilla.tar.gz**.
@@ -25,8 +27,13 @@ If you want local weather, edit:
 ```
 ~/.conky/skyrim_weather.sh
 ```
-
 Enter your city or, for the U.S City+State. EX: Cincinnati+OH, New+York+NY, London. Use a + for spaces.
+
+## Run
+
+```
+./start.sh
+```
 
 Finally, start Conky and/or add it to your startup applications
 
