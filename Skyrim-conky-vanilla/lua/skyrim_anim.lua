@@ -1501,12 +1501,35 @@ end
 
 -- ===== Entry point =======================================================
 
-local function main_draw_impl()
-  if conky_window == nil then return end
-  local ww, wh = conky_window.width, conky_window.height
-  if ww == 0 or wh == 0 then return end
+-- Same approach as the Parchment Edition: current conky provides
+-- conky_surface() as the backend-agnostic way to get a drawing surface,
+-- and no longer defines cairo_xlib_surface_create unless the separate
+-- cairo_xlib module is loaded. Prefer conky_surface() when it exists;
+-- fall back to the xlib path for older conky builds. Conky owns and
+-- reuses the surface conky_surface() returns, so it must NOT be
+-- destroyed here.
+pcall(require, 'cairo_xlib')
 
+local function get_draw_surface()
+  if conky_window == nil then return nil end
+  local ww, wh = conky_window.width, conky_window.height
+  if ww == nil or wh == nil or ww == 0 or wh == 0 then return nil end
+
+  if conky_surface ~= nil then
+    local cs = conky_surface()
+    if cs == nil then return nil end
+    return cs, ww, wh, false -- false = conky owns this surface, don't destroy it
+  end
+
+  if conky_window.display == nil or cairo_xlib_surface_create == nil then return nil end
   local cs = cairo_xlib_surface_create(conky_window.display, conky_window.drawable, conky_window.visual, ww, wh)
+  return cs, ww, wh, true -- true = we created it, we must destroy it
+end
+
+local function main_draw_impl()
+  local cs, ww, wh, owns_surface = get_draw_surface()
+  if cs == nil then return end
+
   local cr = cairo_create(cs)
 
   draw_background(cr, ww, wh)
@@ -1566,7 +1589,9 @@ local function main_draw_impl()
   end
 
   cairo_destroy(cr)
-  cairo_surface_destroy(cs)
+  if owns_surface then
+    cairo_surface_destroy(cs)
+  end
 end
 
 function conky_main_draw()
