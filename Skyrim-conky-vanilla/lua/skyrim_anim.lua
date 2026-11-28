@@ -181,6 +181,87 @@ local FONT_FAMILY        = ENHANCED_MODE and "Balgruf" or "Futura Condensed Ligh
 local FONT_SLANT_BASE    = ENHANCED_MODE and CAIRO_FONT_SLANT_ITALIC or CAIRO_FONT_SLANT_NORMAL
 local TITLE_FONT_FAMILY  = ENHANCED_MODE and "Dovahkiin" or "Futura Condensed Light"
 local TITLE_FONT_WEIGHT  = ENHANCED_MODE and CAIRO_FONT_WEIGHT_BOLD or CAIRO_FONT_WEIGHT_NORMAL
+local SHOUT_FONT_FAMILY  = TITLE_FONT_FAMILY  -- "FUS RO DAH" keeps the theme font in every language
+
+-- ===== Translations ======================================================
+-- Visible text is English unless lua/skyrim_i18n.lua has a block for the
+-- system language (LC_ALL / LC_MESSAGES / LANG). See that file to add one.
+
+local function system_language()
+  for _, var in ipairs({ 'LC_ALL', 'LC_MESSAGES', 'LANG' }) do
+    local v = os.getenv(var)
+    if v and v ~= '' then
+      return (v:match('^(%a+)') or ''):lower()
+    end
+  end
+  return 'en'
+end
+
+local LANG_CODE = system_language()
+local TR = {}
+do
+  local ok, all = pcall(dofile, HOME .. '/.config/conky/Skyrim-conky-vanilla/lua/skyrim_i18n.lua')
+  if ok and type(all) == 'table' and type(all[LANG_CODE]) == 'table' then
+    TR = all[LANG_CODE]
+  elseif not ok then
+    print("[skyrim_anim] WARNING: could not load skyrim_i18n.lua: " .. tostring(all))
+  end
+end
+
+-- English text -> text for the current language (unchanged if missing).
+local function T(s)
+  return (TR.strings and TR.strings[s]) or s
+end
+
+-- Futura Condensed Light (and Balgruf/Dovahkiin) are Latin-only; pick the
+-- first installed fallback family that covers the language, once at load
+-- time.
+if TR.fonts then
+  local chosen = nil
+  for _, family in ipairs(TR.fonts) do
+    local p = io.popen('fc-list "' .. family .. ':lang=' .. LANG_CODE .. '" family 2>/dev/null')
+    local out = p and p:read('*a') or ''
+    if p then p:close() end
+    if out ~= '' then chosen = family break end
+  end
+  FONT_FAMILY       = chosen or 'sans-serif'
+  TITLE_FONT_FAMILY = FONT_FAMILY
+  print("[skyrim_anim] language=" .. LANG_CODE .. ", text font: " .. FONT_FAMILY)
+end
+
+-- skyrim_date.sh prints "Weekday, Month Day (Sign)" in English.
+local function localize_date(s)
+  if not TR.date_format then return s end
+  local weekday, month, day, sign = s:match('^%s*(.-), (.-) (%d+) %((.-)%)%s*$')
+  if not weekday then return s end
+  local parts = {
+    weekday = T(weekday),
+    month   = (TR.months and TR.months[month]) or T(month),
+    day     = day,
+    sign    = T(sign),
+  }
+  return (TR.date_format:gsub('{(%a+)}', parts))
+end
+
+-- conky's ${uptime}, e.g. "3h 23m 32s".
+local function localize_uptime(s)
+  local units = TR.uptime_units
+  if not units then return s end
+  return (s:gsub('(%d+)([dhms])', function(n, u) return n .. (units[u] or u) end))
+end
+
+-- Sets `size` as the font size, shrinking it (down to 60%) only when
+-- `text` would be wider than `max_w` -- long translations, long process
+-- names or a wider fallback font then stay inside the card instead of
+-- running into the label or off the edge.
+local function fit_font_size(cr, text, size, max_w)
+  cairo_set_font_size(cr, size)
+  local ext = cairo_text_extents_t:create()
+  cairo_text_extents(cr, text, ext)
+  if max_w > 0 and ext.width > max_w then
+    cairo_set_font_size(cr, math.max(size * max_w / ext.width, size * 0.6))
+  end
+end
 
 local WINDOW_W        = 460   -- must match conky.conf's minimum_width/maximum_width
 
@@ -236,10 +317,10 @@ local HEADER_HEIGHT  = CARD_H * CARD_TOP_FRAC * CARD_SCALE
 local FOOTER_HEIGHT  = CARD_H * (1 - CARD_BOTTOM_FRAC) * CARD_SCALE
 
 local BARS = {
-  { name = 'health',      label = 'Health (CPU)',  expr = '${cpu cpu0}',                                                       color = { 0.85, 0.15, 0.15 } },
-  { name = 'magicka',     label = 'Magicka (GPU)', expr = '${execi 2 bash ' .. HOME .. '/.config/conky/Skyrim-conky-vanilla/scripts/skyrim_gpu.sh}', color = { 0.25, 0.5, 0.95 } },
-  { name = 'stamina',     label = 'Stamina (RAM)', expr = '${memperc}',                                                        color = { 0.3, 0.8, 0.35 } },
-  { name = 'carryweight', label = 'Carry Weight (DISK)',  expr = '${fs_used_perc /}',                                                color = { 0.85, 0.75, 0.2 } },
+  { name = 'health',      label = T('Health (CPU)'),  expr = '${cpu cpu0}',                                                       color = { 0.85, 0.15, 0.15 } },
+  { name = 'magicka',     label = T('Magicka (GPU)'), expr = '${execi 2 bash ' .. HOME .. '/.config/conky/Skyrim-conky-vanilla/scripts/skyrim_gpu.sh}', color = { 0.25, 0.5, 0.95 } },
+  { name = 'stamina',     label = T('Stamina (RAM)'), expr = '${memperc}',                                                        color = { 0.3, 0.8, 0.35 } },
+  { name = 'carryweight', label = T('Carry Weight (DISK)'),  expr = '${fs_used_perc /}',                                                color = { 0.85, 0.75, 0.2 } },
 }
 
 -- `icon` selects what draw_icon_row shows on the left of that row:
@@ -254,11 +335,11 @@ local BARS = {
 --               set to 'temp' when BODY_TEMP_ICONS_ENABLED, so this is a
 --               plain arrow row identical to stock when that mod isn't present.
 local STAT_LINES = {
-  { label = 'Weather',       expr = '${execi 900 bash ' .. HOME .. '/.config/conky/Skyrim-conky-vanilla/scripts/skyrim_weather.sh}', suffix = '', icon = 'weather' },
-  { label = 'Body Temp',     expr = '${execi 5 bash ' .. HOME .. '/.config/conky/Skyrim-conky-vanilla/scripts/' .. BODY_TEMP_SCRIPT .. '}', suffix = '°C', icon = BODY_TEMP_ICONS_ENABLED and 'temp' or 'arrow' },
-  { label = 'Playtime',      expr = '${uptime}',                                                            suffix = '', icon = 'arrow' },
-  { label = 'Followers',     expr = '${processes}',                                                         suffix = ' active', icon = 'arrow' },
-  { label = 'Current Quest', expr = '${top name 1}',                                                        suffix = '', icon = 'arrow' },
+  { label = T('Weather'),       expr = '${execi 900 bash ' .. HOME .. '/.config/conky/Skyrim-conky-vanilla/scripts/skyrim_weather.sh}', suffix = '', icon = 'weather' },
+  { label = T('Body Temp'),     expr = '${execi 5 bash ' .. HOME .. '/.config/conky/Skyrim-conky-vanilla/scripts/' .. BODY_TEMP_SCRIPT .. '}', suffix = '°C', icon = BODY_TEMP_ICONS_ENABLED and 'temp' or 'arrow' },
+  { label = T('Playtime'),      expr = '${uptime}',                                                            suffix = '', icon = 'arrow', localize = localize_uptime },
+  { label = T('Followers'),     expr = '${processes}',                                                         suffix = ' ' .. T('active'), icon = 'arrow' },
+  { label = T('Current Quest'), expr = '${top name 1}',                                                        suffix = '', icon = 'arrow' },
 }
 
 local BATTERY_CAPACITY_PATH = '/sys/class/power_supply/BAT0/capacity'
@@ -379,8 +460,9 @@ local function draw_moon(cr, y, ww, phase_frac, phase_name)
   cairo_select_font_face(cr, FONT_FAMILY, FONT_SLANT_BASE, CAIRO_FONT_WEIGHT_NORMAL)
   cairo_set_font_size(cr, MOON_FONT_SIZE)
   cairo_set_source_rgba(cr, 0.85, 0.85, 0.95, 1)
-  local label = "Masser: " .. phase_name
+  local label = T("Masser") .. ": " .. T(phase_name)
   local extents = cairo_text_extents_t:create()
+  fit_font_size(cr, label, MOON_FONT_SIZE, ww - PAD_X * 2)
   cairo_text_extents(cr, label, extents)
   cairo_move_to(cr, cx - extents.width / 2, cy + r + MOON_LABEL_GAP + MOON_FONT_SIZE - 4)
   cairo_show_text(cr, label)
@@ -1041,7 +1123,7 @@ local function draw_title(cr, ww)
   cairo_set_font_size(cr, TITLE_FONT_SIZE)
   cairo_set_source_rgba(cr, 1, 1, 1, 1)
 
-  local text = "~ Dovahkiin Status ~"
+  local text = "~ " .. T("Dovahkiin Status") .. " ~"
   local extents = cairo_text_extents_t:create()
   cairo_text_extents(cr, text, extents)
   cairo_move_to(cr, (ww - extents.width) / 2,
@@ -1308,6 +1390,9 @@ local function draw_icon_row(cr, y, ww, label, value_text, icon_mode, icon_extra
   cairo_show_text(cr, label .. ":")
 
   local extents = cairo_text_extents_t:create()
+  cairo_text_extents(cr, label .. ":", extents)
+  local value_max_w = ww - PAD_X - (text_x + extents.width + 12)
+  fit_font_size(cr, value_text, STAT_FONT_SIZE, value_max_w)
   cairo_text_extents(cr, value_text, extents)
   cairo_move_to(cr, ww - PAD_X - extents.width, y + (ICON_ROW_HEIGHT + STAT_FONT_SIZE) / 2 - 4)
   cairo_show_text(cr, value_text)
@@ -1319,8 +1404,9 @@ local function draw_date_and_dragon(cr, y, ww, pulse)
   cairo_set_font_size(cr, DATE_FONT_SIZE)
   cairo_set_source_rgba(cr, 1, 1, 1, 1)
 
-  local date_text = conky_parse('${execi 60 bash ' .. HOME .. '/.config/conky/Skyrim-conky-vanilla/scripts/skyrim_date.sh}')
+  local date_text = localize_date(conky_parse('${execi 60 bash ' .. HOME .. '/.config/conky/Skyrim-conky-vanilla/scripts/skyrim_date.sh}'))
   local extents = cairo_text_extents_t:create()
+  fit_font_size(cr, date_text, DATE_FONT_SIZE, ww - PAD_X * 2)
   cairo_text_extents(cr, date_text, extents)
   cairo_move_to(cr, (ww - extents.width) / 2, y + DATE_FONT_SIZE)
   cairo_show_text(cr, date_text)
@@ -1413,7 +1499,7 @@ local function draw_date_and_dragon(cr, y, ww, pulse)
   -- overlap or interrupt the shout.
   if shaking and shout_progress < 1.0 then
     cairo_save(cr)
-    cairo_select_font_face(cr, TITLE_FONT_FAMILY, CAIRO_FONT_SLANT_NORMAL, TITLE_FONT_WEIGHT)
+    cairo_select_font_face(cr, SHOUT_FONT_FAMILY, CAIRO_FONT_SLANT_NORMAL, TITLE_FONT_WEIGHT)
 
     local font_sz = 14 + (shout_progress * 26)
     cairo_set_font_size(cr, font_sz)
@@ -1448,8 +1534,10 @@ local function draw_date_and_dragon(cr, y, ww, pulse)
       cairo_set_font_size(cr, 22)
       cairo_set_source_rgba(cr, 0.85, 0.75, 0.4, flash_alpha)
 
-      local flash_text = word[1] .. "  --  " .. word[2]
+      local gloss = (TR.dragon_words and TR.dragon_words[word[1]]) or word[2]
+      local flash_text = word[1] .. "  --  " .. gloss
       local ext = cairo_text_extents_t:create()
+      fit_font_size(cr, flash_text, 22, ww - PAD_X * 2)
       cairo_text_extents(cr, flash_text, ext)
 
       local text_y = dragon_y + DRAGON_HEIGHT + 24
@@ -1488,7 +1576,7 @@ local function draw_critical_overlay(cr, ww, wh, pulse)
   cairo_fill(cr)
   cairo_pattern_destroy(grad)
 
-  local text = "A resource is critically low"
+  local text = T("A resource is critically low")
   cairo_select_font_face(cr, FONT_FAMILY, FONT_SLANT_BASE, CAIRO_FONT_WEIGHT_NORMAL)
   cairo_set_font_size(cr, 14)
   cairo_set_source_rgba(cr, 1, 0.3, 0.3, 0.5 + pulse * 0.4)
@@ -1557,7 +1645,7 @@ local function main_draw_impl()
     local raw = tonumber(conky_parse('${battery_percent BAT0}')) or 100
     battery_state.target = clamp(raw, 0, 100)
     battery_state.current = battery_state.current + (battery_state.target - battery_state.current) * EASE_FACTOR
-    draw_bar_row(cr, y, ww, 'Potions Remaining', { 0.75, 0.25, 0.85 }, battery_state.current, pulse)
+    draw_bar_row(cr, y, ww, T('Potions Remaining'), { 0.75, 0.25, 0.85 }, battery_state.current, pulse)
     y = y + BATTERY_ROW_HEIGHT
   end
 
@@ -1574,6 +1662,10 @@ local function main_draw_impl()
     local display_value, category = raw_value:match('^([^|]*)|?(.*)$')
     display_value = display_value or raw_value
     local icon_extra = (line.icon == 'weather') and category or tonumber(display_value)
+    display_value = T(display_value)
+    if line.localize then
+      display_value = line.localize(display_value)
+    end
     draw_icon_row(cr, y, ww, line.label, display_value .. line.suffix, line.icon, icon_extra)
     y = y + ICON_ROW_HEIGHT
   end
