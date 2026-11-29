@@ -10,18 +10,48 @@
   theme. Drawing everything from one script, in one coordinate system,
   means nothing can drift apart from anything else.
 
-  Assets expected (relative to this script's ~/.config/conky/ install):
+  Assets expected (relative to this script's ~/.config/conky/Skyrim-conky-vanilla/ install):
     images/quest_journal_card.png        -- background card/frame
-    images/weapon_enchantment_charge.png -- bar texture
-    images/arrows_selected.png           -- small icon used on 5 stat lines
+    images/weapon_enchantment_charge.png -- stock bar texture
+    images/arrows_selected.png           -- default icon on every stat line
     images/dragon_lair.png               -- emblem drawn below the date
 
-  Font expected: "Futura Condensed Light" installed system-wide (see
-  README for install steps). If fontconfig can't find it, Cairo will
-  silently substitute a fallback -- text will still render and stay
-  correctly positioned (unlike the old font-flow-dependent approach),
-  it just won't look like Futura Condensed until the font is actually
-  installed where fontconfig can see it.
+  Fonts: stock installs use "Futura Condensed Light" installed
+  system-wide (see README for install steps). If fontconfig can't
+  find it, Cairo will silently substitute a fallback -- text will
+  still render and stay correctly positioned (unlike the old
+  font-flow-dependent approach), it just won't look like Futura
+  Condensed until the font is actually installed where fontconfig
+  can see it.
+
+  ===== Optional "mods" =====
+  This script checks, once at load time, for a handful of drop-in
+  files and adapts accordingly -- add the file(s), restart conky, done.
+  Nothing here needs a conky.conf or install.sh edit, and removing a
+  file reverts that piece to stock on the next restart, the same way
+  an uninstalled game mod just stops affecting anything.
+
+    - Fonts: a skyrim_weather.sh tagged with a "# HUD_API_VERSION=2"
+      (or higher) comment near its top -- see scripts/skyrim_weather.sh
+      -- switches body/label text to "Balgruf" (Italic) and the
+      title/shout text to "Dovahkiin" (Bold).
+
+    - Bar texture: images/Tiny_Bar_2.png, if present, replaces
+      weapon_enchantment_charge.png as the health/magicka/stamina/
+      carryweight bar art. Its real pixel dimensions are read from the
+      PNG's own header, not hardcoded, so the fill/glow math scales
+      correctly no matter which of the two is actually on disk.
+
+    - Body Temp icon + reading: images/Survival_Warm_LINELESS.png and
+      images/Survival_Cold_LINELESS.png, if BOTH are present AND
+      scripts/skyrim_bodytemp.sh exists, upgrade the Body Temp stat
+      row from a CPU-only reading (skyrim_temp.sh) to the CPU+GPU(+RAM)
+      composite (skyrim_bodytemp.sh), and swap that row's icon to the
+      matching artwork once the reading crosses BODY_TEMP_HOT_C /
+      BODY_TEMP_COLD_C. This is deliberately all-or-nothing: having
+      only one of the two icons, or the icons but not the script,
+      leaves the row exactly as stock (plain arrow, CPU-only reading)
+      rather than half-applying the mod.
 
   IMPORTANT -- keeping conky.conf in sync:
   Since this script draws literally everything, conky.conf's window
@@ -36,18 +66,126 @@ require 'cairo'
 math.randomseed(os.time())
 
 local HOME = os.getenv('HOME')
-local ASSET_DIR = HOME .. '/.config/conky/images/'
+local ASSET_DIR = HOME .. '/.config/conky/Skyrim-conky-vanilla/images/'
+local SCRIPTS_DIR = HOME .. '/.config/conky/Skyrim-conky-vanilla/scripts'
+
+-- ===== Mod-style script detection =======================================
+-- This theme ships with a "base game" set of stat scripts and a stock
+-- Futura Condensed look. Drop-in enhanced scripts (currently: a
+-- skyrim_weather.sh that emits "flavor|category" instead of bare
+-- flavor text) act like an optional mod: skyrim_anim.lua checks for a
+-- version marker comment near the top of the script file and, if it's
+-- new enough, switches to the Dovahkiin/Balgruf font pair and unlocks
+-- whatever that script version enables (e.g. weather categories).
+-- Nothing here requires editing conky.conf or reinstalling anything --
+-- just drop the newer .sh file in place of the old one and restart
+-- conky. Scripts without the marker (or missing entirely) simply read
+-- as version 1, so the HUD quietly falls back to stock behavior.
+--
+-- Add "# HUD_API_VERSION=<n>" as a comment line near the top of any
+-- script whose output format this file needs to know about, and bump
+-- <n> here (MIN_ENHANCED_API) when you rely on a new one.
+local MIN_ENHANCED_API = 2
+
+local function script_api_version(filename)
+  local f = io.open(SCRIPTS_DIR .. '/' .. filename, 'r')
+  if not f then return 1 end
+  local version = 1
+  for _ = 1, 15 do  -- marker is always near the top; don't scan the whole file
+    local line = f:read('*l')
+    if not line then break end
+    local v = line:match('^#%s*HUD_API_VERSION=(%d+)')
+    if v then version = tonumber(v); break end
+  end
+  f:close()
+  return version
+end
+
+local WEATHER_API    = script_api_version('skyrim_weather.sh')
+local ENHANCED_MODE  = WEATHER_API >= MIN_ENHANCED_API
+
+-- ===== Mod-style asset detection ========================================
+-- Same idea as the script detection above, applied to images and to the
+-- stat scripts whose *presence* (not a version marker) is the signal:
+--   - bar texture: Tiny_Bar_2.png if present, else the stock
+--     weapon_enchantment_charge.png. Real pixel dimensions are read from
+--     each PNG's own header rather than hardcoded, so whichever one is
+--     actually on disk gets scaled correctly.
+--   - Body Temp row: if both Survival_Warm_LINELESS.png and
+--     Survival_Cold_LINELESS.png are present *and* skyrim_bodytemp.sh
+--     exists, the row switches from CPU-only (skyrim_temp.sh) to the
+--     CPU+GPU(+RAM) composite reading and swaps in that artwork when the
+--     average crosses a hot/cold threshold. Missing either piece falls
+--     back to the stock arrow icon and CPU-only reading -- no half-mod
+--     state where the icon changes but the number it's keyed off doesn't.
+-- Everything here is read once at load time; swapping files in still
+-- needs a conky restart to take effect, same as the font detection.
+
+local function file_exists(path)
+  local f = io.open(path, 'r')
+  if f then f:close(); return true end
+  return false
+end
+
+-- Pulls width/height straight out of a PNG's IHDR chunk (bytes 16-23),
+-- no image library or cairo surface needed just to ask "how big is
+-- this?". Returns nil if the file is missing or not a PNG.
+local function png_dimensions(filename)
+  local f = io.open(ASSET_DIR .. filename, 'rb')
+  if not f then return nil end
+  local header = f:read(24)
+  f:close()
+  if not header or #header < 24 or header:sub(1, 8) ~= '\137PNG\r\n\26\n' then
+    return nil
+  end
+  local w = header:byte(17) * 16777216 + header:byte(18) * 65536 + header:byte(19) * 256 + header:byte(20)
+  local h = header:byte(21) * 16777216 + header:byte(22) * 65536 + header:byte(23) * 256 + header:byte(24)
+  return w, h
+end
+
+-- Bar texture: prefer the enhanced asset, fall back to stock, fall back
+-- to the old hardcoded dimensions if somehow neither file is readable
+-- (keeps the original behavior if ASSET_DIR is wrong rather than erroring).
+local BARTEX_FILE, BARTEX_W, BARTEX_H = 'weapon_enchantment_charge.png', 2551, 130
+do
+  local w, h = png_dimensions('Tiny_Bar_2.png')
+  if w then
+    BARTEX_FILE, BARTEX_W, BARTEX_H = 'Tiny_Bar_2.png', w, h
+  else
+    w, h = png_dimensions('weapon_enchantment_charge.png')
+    if w then BARTEX_W, BARTEX_H = w, h end
+  end
+end
+
+-- Body Temp icon/reading upgrade -- both assets AND the composite script
+-- have to be present, since the icon and the number it represents are
+-- one feature, not two independently-togglable ones.
+local SURV_WARM_W, SURV_WARM_H = png_dimensions('Survival_Warm_LINELESS.png')
+local SURV_COLD_W, SURV_COLD_H = png_dimensions('Survival_Cold_LINELESS.png')
+local BODYTEMP_SCRIPT_PRESENT  = file_exists(SCRIPTS_DIR .. '/skyrim_bodytemp.sh')
+local BODY_TEMP_ICONS_ENABLED  = (SURV_WARM_W ~= nil) and (SURV_COLD_W ~= nil) and BODYTEMP_SCRIPT_PRESENT
+
+local BODY_TEMP_SCRIPT = BODYTEMP_SCRIPT_PRESENT and 'skyrim_bodytemp.sh' or 'skyrim_temp.sh'
+local BODY_TEMP_HOT_C  = 70   -- °C at/above which Survival_Warm swaps in
+local BODY_TEMP_COLD_C = 35   -- °C at/below which Survival_Cold swaps in
 
 -- ===== Tuning knobs ======================================================
 local EASE_FACTOR     = 0.12  -- 0-1, how quickly bars ease toward the real value
 local CRIT_THRESHOLD  = 15    -- % remaining before "critical" state kicks in
-local FONT_FAMILY     = "Futura Condensed Light"
+
+-- Body font (labels, stats, date/time) and title/accent font (header,
+-- shout/critical text). Both fall back to the stock look when the
+-- enhanced scripts aren't detected, so an install with only the base
+-- scripts renders exactly as before.
+local FONT_FAMILY        = ENHANCED_MODE and "Balgruf" or "Futura Condensed Light"
+local FONT_SLANT_BASE    = ENHANCED_MODE and CAIRO_FONT_SLANT_ITALIC or CAIRO_FONT_SLANT_NORMAL
+local TITLE_FONT_FAMILY  = ENHANCED_MODE and "Dovahkiin" or "Futura Condensed Light"
+local TITLE_FONT_WEIGHT  = ENHANCED_MODE and CAIRO_FONT_WEIGHT_BOLD or CAIRO_FONT_WEIGHT_NORMAL
 
 local WINDOW_W        = 460   -- must match conky.conf's minimum_width/maximum_width
 
 -- ----- Known source asset pixel dimensions -----
 local CARD_W, CARD_H     = 2000, 1144
-local BARTEX_W, BARTEX_H = 2551, 130
 local ARROW_W, ARROW_H   = 166, 166
 local DRAGON_W, DRAGON_H = 292, 421
 
@@ -99,17 +237,28 @@ local FOOTER_HEIGHT  = CARD_H * (1 - CARD_BOTTOM_FRAC) * CARD_SCALE
 
 local BARS = {
   { name = 'health',      label = 'Health (CPU)',  expr = '${cpu cpu0}',                                                       color = { 0.85, 0.15, 0.15 } },
-  { name = 'magicka',     label = 'Magicka (GPU)', expr = '${execi 2 bash ' .. HOME .. '/.config/conky/scripts/skyrim_gpu.sh}', color = { 0.25, 0.5, 0.95 } },
+  { name = 'magicka',     label = 'Magicka (GPU)', expr = '${execi 2 bash ' .. HOME .. '/.config/conky/Skyrim-conky-vanilla/scripts/skyrim_gpu.sh}', color = { 0.25, 0.5, 0.95 } },
   { name = 'stamina',     label = 'Stamina (RAM)', expr = '${memperc}',                                                        color = { 0.3, 0.8, 0.35 } },
   { name = 'carryweight', label = 'Carry Weight (DISK)',  expr = '${fs_used_perc /}',                                                color = { 0.85, 0.75, 0.2 } },
 }
 
+-- `icon` selects what draw_icon_row shows on the left of that row:
+--   'arrow'   -- the default arrows_selected.png glyph (always available)
+--   'weather' -- a small hand-drawn (vector, no image asset) glyph keyed
+--               off the category token skyrim_weather.sh appends after
+--               "|" -- same drawing approach as the moon phase readout,
+--               so it works with either generation of skyrim_weather.sh
+--               (falls back to a plain diamond when there's no category)
+--   'temp'    -- the arrow, swapped for Survival_Warm/Cold artwork when the
+--               Body Temp reading crosses BODY_TEMP_HOT_C/COLD_C -- only
+--               set to 'temp' when BODY_TEMP_ICONS_ENABLED, so this is a
+--               plain arrow row identical to stock when that mod isn't present.
 local STAT_LINES = {
-  { label = 'Weather',       expr = '${execi 900 bash ' .. HOME .. '/.config/conky/scripts/skyrim_weather.sh}', suffix = '' },
-  { label = 'Body Temp',     expr = '${execi 5 bash ' .. HOME .. '/.config/conky/scripts/skyrim_temp.sh}', suffix = '°C' },
-  { label = 'Playtime',      expr = '${uptime}',                                                            suffix = '' },
-  { label = 'Followers',     expr = '${processes}',                                                         suffix = ' active' },
-  { label = 'Current Quest', expr = '${top name 1}',                                                        suffix = '' },
+  { label = 'Weather',       expr = '${execi 900 bash ' .. HOME .. '/.config/conky/Skyrim-conky-vanilla/scripts/skyrim_weather.sh}', suffix = '', icon = 'weather' },
+  { label = 'Body Temp',     expr = '${execi 5 bash ' .. HOME .. '/.config/conky/Skyrim-conky-vanilla/scripts/' .. BODY_TEMP_SCRIPT .. '}', suffix = '°C', icon = BODY_TEMP_ICONS_ENABLED and 'temp' or 'arrow' },
+  { label = 'Playtime',      expr = '${uptime}',                                                            suffix = '', icon = 'arrow' },
+  { label = 'Followers',     expr = '${processes}',                                                         suffix = ' active', icon = 'arrow' },
+  { label = 'Current Quest', expr = '${top name 1}',                                                        suffix = '', icon = 'arrow' },
 }
 
 local BATTERY_CAPACITY_PATH = '/sys/class/power_supply/BAT0/capacity'
@@ -227,7 +376,7 @@ local function draw_moon(cr, y, ww, phase_frac, phase_name)
   cairo_set_line_width(cr, 1)
   cairo_stroke(cr)
 
-  cairo_select_font_face(cr, FONT_FAMILY, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL)
+  cairo_select_font_face(cr, FONT_FAMILY, FONT_SLANT_BASE, CAIRO_FONT_WEIGHT_NORMAL)
   cairo_set_font_size(cr, MOON_FONT_SIZE)
   cairo_set_source_rgba(cr, 0.85, 0.85, 0.95, 1)
   local label = "Masser: " .. phase_name
@@ -770,7 +919,7 @@ local DRAGON_WORDS = {
 }
 
 local WORD_FLASH_INTERVAL = 45   -- seconds between flashes (only counts down while not shouting)
-local WORD_FLASH_DURATION = 4.0  -- how long each flash stays on screen
+local WORD_FLASH_DURATION = 6.0  -- how long each flash stays on screen
 local last_word_flash_time = os.time()
 local current_word_index   = math.random(#DRAGON_WORDS)
 
@@ -793,9 +942,11 @@ local function load_image(filename)
 end
 
 local card_surface   = load_image('quest_journal_card.png')
-local bar_surface    = load_image('weapon_enchantment_charge.png')
+local bar_surface    = load_image(BARTEX_FILE)
 local arrow_surface  = load_image('arrows_selected.png')
 local dragon_surface = load_image('dragon_lair.png')
+local surv_warm_surface = BODY_TEMP_ICONS_ENABLED and load_image('Survival_Warm_LINELESS.png') or nil
+local surv_cold_surface = BODY_TEMP_ICONS_ENABLED and load_image('Survival_Cold_LINELESS.png') or nil
 
 -- ===== State (eased bar values) ==========================================
 
@@ -828,7 +979,7 @@ end
 -- the bottom row the inset is ~165px out of the source's 2551px width.
 -- BAR_SLANT captures that as a fraction of width so it scales cleanly
 -- to whatever w/h we render the bar at.
-local BAR_SLANT = 165 / 130
+local BAR_SLANT = 220 / 130
 
 local function bar_shape_path(cr, x, y, w, h)
   local inset = math.min(h * BAR_SLANT, w / 2)
@@ -886,7 +1037,7 @@ local function draw_background(cr, ww, wh)
 end
 
 local function draw_title(cr, ww)
-  cairo_select_font_face(cr, FONT_FAMILY, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL)
+  cairo_select_font_face(cr, TITLE_FONT_FAMILY, CAIRO_FONT_SLANT_NORMAL, TITLE_FONT_WEIGHT)
   cairo_set_font_size(cr, TITLE_FONT_SIZE)
   cairo_set_source_rgba(cr, 1, 1, 1, 1)
 
@@ -973,7 +1124,7 @@ end
 local function draw_bar_row(cr, y, ww, label, color, current, pulse)
   local r, g, b = color[1], color[2], color[3]
 
-  cairo_select_font_face(cr, FONT_FAMILY, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL)
+  cairo_select_font_face(cr, FONT_FAMILY, FONT_SLANT_BASE, CAIRO_FONT_WEIGHT_NORMAL)
   cairo_set_font_size(cr, LABEL_FONT_SIZE)
   cairo_set_source_rgba(cr, r, g, b, 1)
   cairo_move_to(cr, PAD_X, y + LABEL_FONT_SIZE)
@@ -1001,10 +1152,145 @@ draw_tinted_texture(cr, PAD_X, bar_y, bar_w, BAR_HEIGHT, 0.25, 0.22, 0.2, 0.55, 
   draw_tinted_texture(cr, PAD_X, bar_y, bar_w, BAR_HEIGHT, r, g, b, fill_alpha, glow_val, fill_percent)
 end
 
-local function draw_icon_row(cr, y, ww, label, value_text)
-  local icon_y = y + (ICON_ROW_HEIGHT - ICON_SIZE) / 2
+-- Draws an image surface fit (letterboxed, aspect preserved) inside a
+-- size x size square at (x, y) -- used for the Survival_Warm/Cold
+-- artwork, which isn't a perfect 1:1 square like arrows_selected.png,
+-- so a plain non-uniform cairo_scale would visibly stretch it.
+local function draw_fit_icon(cr, x, y, size, surface, sw, sh)
+  if surface == nil then return end
+  local scale = math.min(size / sw, size / sh)
+  local dx = x + (size - sw * scale) / 2
+  local dy = y + (size - sh * scale) / 2
+  cairo_save(cr)
+  cairo_translate(cr, dx, dy)
+  cairo_scale(cr, scale, scale)
+  cairo_set_source_surface(cr, surface, 0, 0)
+  cairo_paint(cr)
+  cairo_restore(cr)
+end
 
-  if arrow_surface ~= nil then
+-- Small hand-drawn (vector, no image asset -- same approach as the moon
+-- phase readout above) weather glyphs, colored to read clearly against
+-- the dark card rather than a parchment page. `category` is the token
+-- skyrim_weather.sh appends after "|" in its output; an empty/unknown
+-- category (including the plain stock skyrim_weather.sh, which emits
+-- no "|" at all) falls back to a plain diamond, same family as
+-- arrows_selected.png. Always available -- doesn't depend on any
+-- detected asset or script version, only on the category text itself.
+local function draw_weather_icon(cr, cx, cy, size, category)
+  local r = size / 2
+  cairo_save(cr)
+  cairo_translate(cr, cx, cy)
+
+  if category == 'clear' or category == 'hot' then
+    local sun = category == 'hot' and { 0.85, 0.35, 0.15 } or { 0.90, 0.75, 0.35 }
+    cairo_set_source_rgba(cr, sun[1], sun[2], sun[3], 1)
+    for i = 0, 7 do
+      local a = i * math.pi / 4
+      cairo_move_to(cr, math.cos(a) * r * 0.55, math.sin(a) * r * 0.55)
+      cairo_line_to(cr, math.cos(a) * r, math.sin(a) * r)
+      cairo_set_line_width(cr, 1.6)
+      cairo_stroke(cr)
+    end
+    cairo_new_sub_path(cr)
+    cairo_arc(cr, 0, 0, r * 0.5, 0, 2 * math.pi)
+    cairo_fill(cr)
+
+  elseif category == 'cloud' or category == 'overcast' then
+    cairo_set_source_rgba(cr, 0.75, 0.75, 0.80, 1)
+    cairo_new_sub_path(cr); cairo_arc(cr, -r*0.35, r*0.15, r*0.42, 0, 2*math.pi)
+    cairo_new_sub_path(cr); cairo_arc(cr,  r*0.15, -r*0.05, r*0.5, 0, 2*math.pi)
+    cairo_new_sub_path(cr); cairo_arc(cr,  r*0.5,  r*0.2, r*0.32, 0, 2*math.pi)
+    cairo_fill(cr)
+
+  elseif category == 'rain' or category == 'storm' then
+    cairo_set_source_rgba(cr, 0.70, 0.70, 0.75, 1)
+    cairo_new_sub_path(cr); cairo_arc(cr, -r*0.2, -r*0.1, r*0.5, 0, 2*math.pi)
+    cairo_new_sub_path(cr); cairo_arc(cr,  r*0.3, -r*0.15, r*0.35, 0, 2*math.pi)
+    cairo_fill(cr)
+    cairo_set_source_rgba(cr, 0.35, 0.55, 0.90, 1)
+    cairo_set_line_width(cr, 1.6)
+    for _, dx in ipairs({-r*0.3, 0, r*0.35}) do
+      cairo_move_to(cr, dx, r*0.35)
+      cairo_line_to(cr, dx - r*0.12, r*0.85)
+      cairo_stroke(cr)
+    end
+    if category == 'storm' then
+      cairo_set_source_rgba(cr, 0.90, 0.80, 0.25, 1)
+      cairo_move_to(cr, r*0.05, r*0.3)
+      cairo_line_to(cr, -r*0.15, r*0.7)
+      cairo_line_to(cr, r*0.05, r*0.7)
+      cairo_line_to(cr, -r*0.1, r*1.05)
+      cairo_stroke(cr)
+    end
+
+  elseif category == 'snow' or category == 'cold' then
+    cairo_set_source_rgba(cr, 0.65, 0.80, 0.95, 1)
+    cairo_set_line_width(cr, 1.6)
+    for i = 0, 2 do
+      local a = i * math.pi / 3
+      cairo_move_to(cr, -math.cos(a)*r*0.8, -math.sin(a)*r*0.8)
+      cairo_line_to(cr,  math.cos(a)*r*0.8,  math.sin(a)*r*0.8)
+      cairo_stroke(cr)
+    end
+
+  elseif category == 'fog' then
+    cairo_set_source_rgba(cr, 0.75, 0.75, 0.80, 0.9)
+    cairo_set_line_width(cr, 2)
+    for i, dy in ipairs({-r*0.4, 0, r*0.4}) do
+      cairo_move_to(cr, -r*0.75, dy)
+      cairo_line_to(cr,  r*0.75, dy)
+      cairo_stroke(cr)
+    end
+
+  elseif category == 'wind' then
+    cairo_set_source_rgba(cr, 0.75, 0.75, 0.80, 1)
+    cairo_set_line_width(cr, 1.8)
+    for i, dy in ipairs({-r*0.35, r*0, r*0.35}) do
+      cairo_move_to(cr, -r*0.8, dy)
+      cairo_line_to(cr, r*0.5 - (i%2)*r*0.2, dy)
+      cairo_line_to(cr, r*0.7 - (i%2)*r*0.2, dy - r*0.18)
+      cairo_stroke(cr)
+    end
+
+  elseif category == 'dust' then
+    cairo_set_source_rgba(cr, 0.70, 0.55, 0.30, 1)
+    for _, p in ipairs({{-r*0.4,-r*0.2},{r*0.1,-r*0.4},{r*0.4,r*0.1},{-r*0.1,r*0.4}}) do
+      cairo_new_sub_path(cr)
+      cairo_arc(cr, p[1], p[2], r*0.14, 0, 2*math.pi)
+      cairo_fill(cr)
+    end
+
+  else -- unknown / mist / no-category (stock skyrim_weather.sh) fallback:
+       -- a plain diamond, echoing arrows_selected.png
+    cairo_set_source_rgba(cr, 0.90, 0.75, 0.35, 1)
+    cairo_move_to(cr, 0, -r); cairo_line_to(cr, r, 0)
+    cairo_line_to(cr, 0, r); cairo_line_to(cr, -r, 0)
+    cairo_close_path(cr)
+    cairo_set_line_width(cr, 1.6)
+    cairo_stroke(cr)
+  end
+
+  cairo_restore(cr)
+end
+local function draw_icon_row(cr, y, ww, label, value_text, icon_mode, icon_extra)
+  local icon_y = y + (ICON_ROW_HEIGHT - ICON_SIZE) / 2
+  local drew_custom = false
+
+  if icon_mode == 'weather' then
+    draw_weather_icon(cr, PAD_X + ICON_SIZE / 2, icon_y + ICON_SIZE / 2, ICON_SIZE, icon_extra)
+    drew_custom = true
+  elseif icon_mode == 'temp' and icon_extra ~= nil then
+    if icon_extra >= BODY_TEMP_HOT_C and surv_warm_surface ~= nil then
+      draw_fit_icon(cr, PAD_X, icon_y, ICON_SIZE, surv_warm_surface, SURV_WARM_W, SURV_WARM_H)
+      drew_custom = true
+    elseif icon_extra <= BODY_TEMP_COLD_C and surv_cold_surface ~= nil then
+      draw_fit_icon(cr, PAD_X, icon_y, ICON_SIZE, surv_cold_surface, SURV_COLD_W, SURV_COLD_H)
+      drew_custom = true
+    end
+  end
+
+  if not drew_custom and arrow_surface ~= nil then
     cairo_save(cr)
     cairo_translate(cr, PAD_X, icon_y)
     cairo_scale(cr, ICON_SIZE / ARROW_W, ICON_SIZE / ARROW_H)
@@ -1015,7 +1301,7 @@ local function draw_icon_row(cr, y, ww, label, value_text)
 
   local text_x = PAD_X + ICON_SIZE + ICON_TEXT_GAP
 
-  cairo_select_font_face(cr, FONT_FAMILY, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL)
+  cairo_select_font_face(cr, FONT_FAMILY, FONT_SLANT_BASE, CAIRO_FONT_WEIGHT_NORMAL)
   cairo_set_font_size(cr, STAT_FONT_SIZE)
   cairo_set_source_rgba(cr, 1, 1, 1, 1)
   cairo_move_to(cr, text_x, y + (ICON_ROW_HEIGHT + STAT_FONT_SIZE) / 2 - 4)
@@ -1029,11 +1315,11 @@ end
 
 -- Handles displaying aligned dates, time, shaking skull, and expanding shout text
 local function draw_date_and_dragon(cr, y, ww, pulse)
-  cairo_select_font_face(cr, FONT_FAMILY, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL)
+  cairo_select_font_face(cr, FONT_FAMILY, FONT_SLANT_BASE, CAIRO_FONT_WEIGHT_NORMAL)
   cairo_set_font_size(cr, DATE_FONT_SIZE)
   cairo_set_source_rgba(cr, 1, 1, 1, 1)
 
-  local date_text = conky_parse('${execi 60 bash ' .. HOME .. '/.config/conky/scripts/skyrim_date.sh}')
+  local date_text = conky_parse('${execi 60 bash ' .. HOME .. '/.config/conky/Skyrim-conky-vanilla/scripts/skyrim_date.sh}')
   local extents = cairo_text_extents_t:create()
   cairo_text_extents(cr, date_text, extents)
   cairo_move_to(cr, (ww - extents.width) / 2, y + DATE_FONT_SIZE)
@@ -1127,7 +1413,7 @@ local function draw_date_and_dragon(cr, y, ww, pulse)
   -- overlap or interrupt the shout.
   if shaking and shout_progress < 1.0 then
     cairo_save(cr)
-    cairo_select_font_face(cr, FONT_FAMILY, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD)
+    cairo_select_font_face(cr, TITLE_FONT_FAMILY, CAIRO_FONT_SLANT_NORMAL, TITLE_FONT_WEIGHT)
 
     local font_sz = 14 + (shout_progress * 26)
     cairo_set_font_size(cr, font_sz)
@@ -1158,8 +1444,8 @@ local function draw_date_and_dragon(cr, y, ww, pulse)
       local flash_alpha = math.sin(progress * math.pi) -- fade in, hold, fade out
 
       cairo_save(cr)
-      cairo_select_font_face(cr, FONT_FAMILY, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD)
-      cairo_set_font_size(cr, 16)
+      cairo_select_font_face(cr, TITLE_FONT_FAMILY, CAIRO_FONT_SLANT_NORMAL, TITLE_FONT_WEIGHT)
+      cairo_set_font_size(cr, 22)
       cairo_set_source_rgba(cr, 0.85, 0.75, 0.4, flash_alpha)
 
       local flash_text = word[1] .. "  --  " .. word[2]
@@ -1203,7 +1489,7 @@ local function draw_critical_overlay(cr, ww, wh, pulse)
   cairo_pattern_destroy(grad)
 
   local text = "A resource is critically low"
-  cairo_select_font_face(cr, FONT_FAMILY, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL)
+  cairo_select_font_face(cr, FONT_FAMILY, FONT_SLANT_BASE, CAIRO_FONT_WEIGHT_NORMAL)
   cairo_set_font_size(cr, 14)
   cairo_set_source_rgba(cr, 1, 0.3, 0.3, 0.5 + pulse * 0.4)
 
@@ -1257,7 +1543,15 @@ local function main_draw_impl()
 
   for _, line in ipairs(STAT_LINES) do
     local raw_value = conky_parse(line.expr)
-    draw_icon_row(cr, y, ww, line.label, raw_value .. line.suffix)
+    -- Safe against both script generations: the enhanced skyrim_weather.sh
+    -- emits "flavor|category"; the stock one just emits "flavor". Either
+    -- way, only the part before the "|" (if any) is ever shown as text;
+    -- whatever follows it (empty string if there's no "|" at all) is the
+    -- category token draw_weather_icon uses to pick its glyph.
+    local display_value, category = raw_value:match('^([^|]*)|?(.*)$')
+    display_value = display_value or raw_value
+    local icon_extra = (line.icon == 'weather') and category or tonumber(display_value)
+    draw_icon_row(cr, y, ww, line.label, display_value .. line.suffix, line.icon, icon_extra)
     y = y + ICON_ROW_HEIGHT
   end
 
