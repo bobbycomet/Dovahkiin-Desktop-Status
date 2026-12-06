@@ -63,11 +63,17 @@
 --]]
 
 require 'cairo'
+-- Conky 1.20+ keeps the X11 surface functions in a separate module.
+pcall(require, 'cairo_xlib')
 math.randomseed(os.time())
 
 local HOME = os.getenv('HOME')
-local ASSET_DIR = HOME .. '/.config/conky/Skyrim-conky-vanilla/images/'
-local SCRIPTS_DIR = HOME .. '/.config/conky/Skyrim-conky-vanilla/scripts'
+-- The theme folder: where this file is (…/lua/skyrim_anim.lua), so the theme
+-- works from any folder; ~/.config/conky/Skyrim-Conky when that is unknown.
+local THEME_DIR = debug.getinfo(1, 'S').source:match('^@(.*)/lua/[^/]*$')
+  or (HOME .. '/.config/conky/Skyrim-Conky')
+local ASSET_DIR = THEME_DIR .. '/images/'
+local SCRIPTS_DIR = THEME_DIR .. '/scripts'
 
 -- ===== Mod-style script detection =======================================
 -- This theme ships with a "base game" set of stat scripts and a stock
@@ -237,7 +243,7 @@ local FOOTER_HEIGHT  = CARD_H * (1 - CARD_BOTTOM_FRAC) * CARD_SCALE
 
 local BARS = {
   { name = 'health',      label = 'Health (CPU)',  expr = '${cpu cpu0}',                                                       color = { 0.85, 0.15, 0.15 } },
-  { name = 'magicka',     label = 'Magicka (GPU)', expr = '${execi 2 bash ' .. HOME .. '/.config/conky/Skyrim-conky-vanilla/scripts/skyrim_gpu.sh}', color = { 0.25, 0.5, 0.95 } },
+  { name = 'magicka',     label = 'Magicka (GPU)', expr = '${execi 2 bash ' .. THEME_DIR .. '/scripts/skyrim_gpu.sh}', color = { 0.25, 0.5, 0.95 } },
   { name = 'stamina',     label = 'Stamina (RAM)', expr = '${memperc}',                                                        color = { 0.3, 0.8, 0.35 } },
   { name = 'carryweight', label = 'Carry Weight (DISK)',  expr = '${fs_used_perc /}',                                                color = { 0.85, 0.75, 0.2 } },
 }
@@ -254,8 +260,8 @@ local BARS = {
 --               set to 'temp' when BODY_TEMP_ICONS_ENABLED, so this is a
 --               plain arrow row identical to stock when that mod isn't present.
 local STAT_LINES = {
-  { label = 'Weather',       expr = '${execi 900 bash ' .. HOME .. '/.config/conky/Skyrim-conky-vanilla/scripts/skyrim_weather.sh}', suffix = '', icon = 'weather' },
-  { label = 'Body Temp',     expr = '${execi 5 bash ' .. HOME .. '/.config/conky/Skyrim-conky-vanilla/scripts/' .. BODY_TEMP_SCRIPT .. '}', suffix = '°C', icon = BODY_TEMP_ICONS_ENABLED and 'temp' or 'arrow' },
+  { label = 'Weather',       expr = '${execi 900 bash ' .. THEME_DIR .. '/scripts/skyrim_weather.sh}', suffix = '', icon = 'weather' },
+  { label = 'Body Temp',     expr = '${execi 5 bash ' .. THEME_DIR .. '/scripts/' .. BODY_TEMP_SCRIPT .. '}', suffix = '°C', icon = BODY_TEMP_ICONS_ENABLED and 'temp' or 'arrow' },
   { label = 'Playtime',      expr = '${uptime}',                                                            suffix = '', icon = 'arrow' },
   { label = 'Followers',     expr = '${processes}',                                                         suffix = ' active', icon = 'arrow' },
   { label = 'Current Quest', expr = '${top name 1}',                                                        suffix = '', icon = 'arrow' },
@@ -1319,7 +1325,7 @@ local function draw_date_and_dragon(cr, y, ww, pulse)
   cairo_set_font_size(cr, DATE_FONT_SIZE)
   cairo_set_source_rgba(cr, 1, 1, 1, 1)
 
-  local date_text = conky_parse('${execi 60 bash ' .. HOME .. '/.config/conky/Skyrim-conky-vanilla/scripts/skyrim_date.sh}')
+  local date_text = conky_parse('${execi 60 bash ' .. THEME_DIR .. '/scripts/skyrim_date.sh}')
   local extents = cairo_text_extents_t:create()
   cairo_text_extents(cr, date_text, extents)
   cairo_move_to(cr, (ww - extents.width) / 2, y + DATE_FONT_SIZE)
